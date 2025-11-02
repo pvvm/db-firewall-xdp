@@ -39,7 +39,7 @@ static const char *__doc__ = "XDP loader and stats program\n"
 
 static const char *default_filename = "xdp_prog_kern.o";
 
-static const char *default_progname = "encrypt_pkt";
+static const char *default_progname = "decrypt_pkt";
 
 bool stop = false;
 
@@ -204,6 +204,34 @@ int main(int argc, char **argv)
 		printf("Error: xdp_program__fd failed\n\n");
 	else
 		printf("File descriptor: %d\n\n", xdp_program__fd(xdp_prog));
+	
+	int sign_array_fd = find_map_fd(xdp_program__bpf_obj(xdp_prog), "signature_array");
+	if (sign_array_fd < 0) {
+		printf("Error: failed to find signature_array map fd\n");
+	}
+
+	int key = 0;
+	char signature[1400] = "olha aqui a assinatura!";
+	//bpf_map_lookup_elem(sign_array_fd, &key, &signature);
+
+	if (bpf_map_update_elem(sign_array_fd, &key, signature, BPF_ANY) < 0) {
+        printf("Error: bpf_map_update_elem on signature_array");
+        return 1;
+    }
+
+
+	int sign_array_fd_test = find_map_fd(xdp_program__bpf_obj(xdp_prog), "signature_array_test");
+	if (sign_array_fd_test < 0) {
+		printf("Error: failed to find signature_array map fd\n");
+	}
+
+	int signature_test = 123;
+	char key_test[1400] = "olha aqui a assinatura!";
+
+	if (bpf_map_update_elem(sign_array_fd_test, key_test, &signature_test, BPF_ANY) < 0) {
+        printf("Error: bpf_map_update_elem on signature_array");
+        return 1;
+    }
 
     int i = 0;
     while(i == 0) {

@@ -14,6 +14,8 @@
 
 //#include "../common/parsing_helpers.h"
 
+//#define HAS_TLS
+
 struct bpf_crypto_ctx *bpf_crypto_ctx_create(const struct bpf_crypto_params *params,
     __u32 params__sz, int *err) __ksym;
 struct bpf_crypto_ctx *bpf_crypto_ctx_acquire(struct bpf_crypto_ctx *ctx) __ksym;
@@ -35,6 +37,23 @@ __u8 key[256] = {};
 long hits = 0;
 int status;
 
+char payload[1400];
+
+struct tdshdr {
+	__u8 type;
+	__u8 status;
+	__u16 length;
+	__u16 spid;
+	__u8 pkt_id;
+	__u8 window;
+};
+
+struct tlshdr {
+	__u8 content_type;
+	__u16 version;
+	__u16 length;
+};
+
 struct array_map {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __type(key, int);
@@ -46,12 +65,25 @@ struct array_map {
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __type(key, __u32);
+    __type(value, char[1400]);
+    __uint(max_entries, 124);
+} signature_array SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key, char[1400]);
     __type(value, __u32);
-    __uint(max_entries, 1);
-} access_array SEC(".maps");
+    __uint(max_entries, 124);
+} signature_array_test SEC(".maps");
+
+/*static long callback_fn(struct bpf_map *map, const void *key, void *value, void *ctx)
+{
+    bpf_printk("OI");
+    return 0;
+}*/
 
 SEC("xdp")
-int encrypt_pkt(struct xdp_md *xdp_ctx)
+int decrypt_pkt(struct xdp_md *xdp_ctx)
 {
     /*struct __crypto_ctx_value *v;
     struct bpf_crypto_ctx *ctx;
@@ -69,6 +101,86 @@ int encrypt_pkt(struct xdp_md *xdp_ctx)
     bpf_dynptr_from_mem(dst, 0, 0, &iv);
 
     status = bpf_crypto_encrypt(ctx, xdp_ctx, &pdst, &iv);*/
+
+	void *data_end = (void *)(long)xdp_ctx->data_end;
+    void *data     = (void *)(long)xdp_ctx->data;
+
+	struct ethhdr *eth_h = data;
+	if((void *) (eth_h + 1) > data_end)
+		return XDP_DROP;
+	
+	struct iphdr *ip_h = (struct iphdr *) (eth_h + 1);
+	if((void *) (ip_h + 1) > data_end)
+		return XDP_DROP;
+
+	struct tcphdr *tcp_h = (struct tcphdr *) (ip_h + 1);
+	if((void *) (tcp_h + 1) > data_end)
+		return XDP_DROP;
+	
+	#ifdef HAS_TLS
+
+	struct tlshdr *tls_h = (struct tlshdr *) (tcp_h + 1);
+	if((void *) (tls_h + 1) > data_end)
+		return XDP_DROP;
+
+	struct tdshdr *tds_h = (struct tdshdr *) (tls_h + 1);
+	if((void *) (tds_h + 1) > data_end)
+		return XDP_DROP;
+
+	#else
+
+	struct tdshdr *tds_h = (struct tdshdr *) (tcp_h + 1);
+	if((void *) (tds_h + 1) > data_end)
+		return XDP_DROP;
+
+	#endif
+
+	//bpf_printk("%u %u %u %u", tds_h->type, tds_h->status, tds_h->length, tds_h->spid);
+	//bpf_printk("%u %u", tds_h->pkt_id, tds_h->window);
+
+	__u32 key = 0;
+    /*char *val = bpf_map_lookup_elem(&signature_array, &key);
+    if (!val) {
+        return XDP_ABORTED;
+	}
+
+	char msg[] = "hello";
+	__builtin_memcpy(val, msg, sizeof(msg));*/
+	void *payload_addr = (void *) (tds_h + 1);
+	if(payload_addr > data_end)
+		return XDP_DROP;
+	
+	int payload_len = data_end - payload_addr;
+	if (payload_len > sizeof(payload) - 1)
+		payload_len = sizeof(payload) - 1;
+	
+	for (int i = 0; i < 1400; i++) {
+		if(payload_addr + i >= data_end)
+			break;
+		payload[i] = *((unsigned char *)payload_addr + i);
+	}
+	payload[payload_len] = '\0';
+	
+	bpf_printk("%s", payload);
+
+	//char *context = "This string will pass to every callback call";
+    //long (*cb_p)(struct bpf_map *, const void *, void *, void *) = &callback_fn;
+	//bpf_for_each_map_elem(&signature_array, cb_p, &context, 0);
+
+	char *val1 = bpf_map_lookup_elem(&signature_array, &key);
+	if (!val1) {
+        return XDP_ABORTED;
+	}
+	
+	bpf_printk("%s", val1);
+
+	__u32 *val1_test = bpf_map_lookup_elem(&signature_array_test, payload);
+	if (!val1_test) {
+		bpf_printk("Couldn't find!");
+        return XDP_ABORTED;
+	}
+	
+	bpf_printk("%d", val1_test);
 
     return XDP_PASS;
 }
