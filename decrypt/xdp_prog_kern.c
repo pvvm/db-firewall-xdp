@@ -24,6 +24,7 @@ int bpf_crypto_encrypt(struct bpf_crypto_ctx *ctx, const struct bpf_dynptr *src,
 const struct bpf_dynptr *dst, const struct bpf_dynptr *iv) __ksym;
 int bpf_crypto_decrypt(struct bpf_crypto_ctx *ctx, const struct bpf_dynptr *src,
 const struct bpf_dynptr *dst, const struct bpf_dynptr *iv) __ksym;
+int bpf_dynptr_from_xdp(struct xdp_md *x, u64 flags, struct bpf_dynptr *ptr__uninit) __ksym;
 
 struct __crypto_ctx_value {
     struct bpf_crypto_ctx __kptr * ctx;
@@ -59,8 +60,8 @@ struct array_map {
     __type(key, int);
     __type(value, struct __crypto_ctx_value);
     __uint(max_entries, 1);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
 } __crypto_ctx_map SEC(".maps");
-
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -85,22 +86,27 @@ struct {
 SEC("xdp")
 int decrypt_pkt(struct xdp_md *xdp_ctx)
 {
-    /*struct __crypto_ctx_value *v;
+    struct __crypto_ctx_value *v;
     struct bpf_crypto_ctx *ctx;
     struct bpf_dynptr psrc, pdst, iv;
 
-    u32 key = 0;
-    v = bpf_map_lookup_elem(&__crypto_ctx_map, &key);;
+    __u32 key = 0;
+
+    v = bpf_map_lookup_elem(&__crypto_ctx_map, &key);
     if (!v) {
         status = 0;
-        return 0;
+		bpf_printk("Error accessing crypto map");
+        return XDP_DROP;
     }
+	ctx = v->ctx;
+	if(!ctx) {
+		bpf_printk("Error retrieving crypto ctx");
+		return XDP_DROP;
+	}
 
     bpf_dynptr_from_xdp(xdp_ctx, 0, &psrc);
     bpf_dynptr_from_mem(dst, len, 0, &pdst);
     bpf_dynptr_from_mem(dst, 0, 0, &iv);
-
-    status = bpf_crypto_encrypt(ctx, xdp_ctx, &pdst, &iv);*/
 
 	void *data_end = (void *)(long)xdp_ctx->data_end;
     void *data     = (void *)(long)xdp_ctx->data;
@@ -116,6 +122,14 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 	struct tcphdr *tcp_h = (struct tcphdr *) (ip_h + 1);
 	if((void *) (tcp_h + 1) > data_end)
 		return XDP_DROP;
+
+	bpf_printk("BEFORE %u", __bpf_ntohs(tcp_h->source));
+	bpf_printk("BEFORE %u", __bpf_ntohs(tcp_h->dest));
+
+    status = bpf_crypto_encrypt(ctx, &psrc, &pdst, &iv);
+
+	bpf_printk("AFTER %u", __bpf_ntohs(tcp_h->source));
+	bpf_printk("AFTER %u", __bpf_ntohs(tcp_h->dest));
 	
 	#ifdef HAS_TLS
 
@@ -138,7 +152,7 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 	//bpf_printk("%u %u %u %u", tds_h->type, tds_h->status, tds_h->length, tds_h->spid);
 	//bpf_printk("%u %u", tds_h->pkt_id, tds_h->window);
 
-	__u32 key = 0;
+	key = 0;
     /*char *val = bpf_map_lookup_elem(&signature_array, &key);
     if (!val) {
         return XDP_ABORTED;
@@ -196,19 +210,19 @@ static inline int crypto_ctx_insert(struct bpf_crypto_ctx *ctx)
 	err = bpf_map_update_elem(&__crypto_ctx_map, &key, &local, 0);
 	if (err) {
 		bpf_crypto_ctx_release(ctx);
-		return err;
+		return 1;
 	}
 
 	v = bpf_map_lookup_elem(&__crypto_ctx_map, &key);
 	if (!v) {
 		bpf_crypto_ctx_release(ctx);
-		return 0;
+		return 1;
 	}
 
 	old = bpf_kptr_xchg(&v->ctx, ctx);
 	if (old) {
 		bpf_crypto_ctx_release(old);
-		return 0;
+		return 1;
 	}
 
 	return 0;
@@ -218,7 +232,6 @@ static inline int crypto_ctx_insert(struct bpf_crypto_ctx *ctx)
 SEC("syscall")
 int handle_openat(struct trace_event_raw_sys_enter *ctx)
 {
-    bpf_printk("COMECO");
     key_len = authsize = 256;
     __builtin_memcpy(&key, "blable", sizeof("blable"));
     __builtin_memcpy(&cipher, "xauxau", sizeof("xauxau"));
@@ -230,33 +243,25 @@ int handle_openat(struct trace_event_raw_sys_enter *ctx)
 	};
 	int err = 0;
 
-	status = 0;
-
     key_len = 32;
 
 	if (!cipher[0] || !key_len || key_len > 256) {
-		status = 0;
 		return 0;
 	}
-
-    bpf_printk("MEIO");
 
 	//__builtin_memcpy(&params.algo, cipher, sizeof(cipher));
 	//__builtin_memcpy(&params.key, key, sizeof(key));
 	cctx = bpf_crypto_ctx_create(&params, sizeof(params), &err);
 
 	if (!cctx) {
-		status = err;
-        bpf_printk("%d", status);
+        bpf_printk("Error while creating crypto ctx");
 		return 0;
 	}
 
-    bpf_printk("MEIO 2");
-
 	err = crypto_ctx_insert(cctx);
 	if (err) {
-        bpf_printk("ERROR INSERT");
-		status = err;
+        bpf_printk("Error while inserting crypto ctx to map");
+		return 0;
     }
 
     bpf_printk("FIM");
