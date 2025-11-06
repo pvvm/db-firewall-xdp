@@ -119,19 +119,30 @@ int encrypt_pkt(struct __sk_buff *skb)
 	if(payload_addr > data_end)
 		return TC_ACT_SHOT;
 
-	/*char teste[100];
-	for (int i = 0; i < 100; i++) {
-		if(payload_addr + i >= data_end)
-			break;
-		teste[i] = *((unsigned char *)payload_addr + i);
-	}*/
 	bpf_printk("%s", payload_addr);
 
 	struct __crypto_ctx_value *v;
     struct bpf_crypto_ctx *ctx;
-    //struct bpf_dynptr psrc, pdst;
+    struct bpf_dynptr psrc, pdst;
 
 	__u32 key = 0;
+
+	__u32 payload_len = data_end - payload_addr;
+	if (payload_len > MAX_PAYLOAD - 1)
+		payload_len = MAX_PAYLOAD - 1;
+
+	char *payload = bpf_map_lookup_elem(&payload_map, &key);
+	if (!payload)
+    	return TC_ACT_SHOT;
+
+	for (int i = 0; i < MAX_PAYLOAD; i++) {
+		if(payload_addr + i >= data_end)
+			break;
+		payload[i] = *((unsigned char *)payload_addr + i);
+	}
+	payload[payload_len] = '\0';
+	
+	bpf_printk("%s", payload);
 
 	v = bpf_map_lookup_elem(&__crypto_ctx_map, &key);
     if (!v) {
@@ -144,7 +155,15 @@ int encrypt_pkt(struct __sk_buff *skb)
 		return TC_ACT_SHOT;
 	}
 
-	bpf_printk("OIE");
+	bpf_dynptr_from_mem(payload, MAX_PAYLOAD, 0, &psrc);
+	bpf_dynptr_from_mem(cipher, MAX_PAYLOAD, 0, &pdst);
+
+	int ret = bpf_crypto_encrypt(ctx, &psrc, &pdst, NULL);
+	bpf_printk("encrypt ret=%d %s\n", ret, payload);
+	bpf_printk("%s", cipher);
+
+	bpf_map_update_elem(&payload_map, &key, empty, BPF_ANY);
+
 	return TC_ACT_OK;
 }
 

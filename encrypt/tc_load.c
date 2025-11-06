@@ -320,7 +320,7 @@ int main(int argc, char **argv)
 	printf("Success: Loaded and attached BPF-object(%s) and used section(%s)\n",
 			cfg.filename, cfg.progname);
 
-	int sign_array_fd = find_map_fd(obj, "payload_map");
+	/*int sign_array_fd = find_map_fd(obj, "payload_map");
 	if (sign_array_fd < 0) {
 		printf("Error: failed to find signature_array map fd\n");
 	}
@@ -332,7 +332,7 @@ int main(int argc, char **argv)
 	if (bpf_map_update_elem(sign_array_fd, &key, signature, BPF_ANY) < 0) {
         printf("Error: bpf_map_update_elem on signature_array");
         return 1;
-    }
+    }*/
 
     int i = 0;
     while(i == 0) {
