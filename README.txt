@@ -35,3 +35,6 @@ sudo ./xdp_load_and_stats --dev interface-id
 
 Unload:
 sudo ./xdp_load_and_stats --dev interface-id --unload-all
+
+Run TC program:
+sudo ./tc_load --dev interface_id
