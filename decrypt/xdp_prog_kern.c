@@ -15,7 +15,7 @@
 //#include "../common/parsing_helpers.h"
 
 #define HAS_TLS
-#define MAX_PAYLOAD 1456
+#define MAX_PAYLOAD 1440
 
 struct bpf_crypto_ctx *bpf_crypto_ctx_create(const struct bpf_crypto_params *params,
     __u32 params__sz, int *err) __ksym;
@@ -26,6 +26,7 @@ const struct bpf_dynptr *dst, const struct bpf_dynptr *iv) __ksym;
 int bpf_crypto_decrypt(struct bpf_crypto_ctx *ctx, const struct bpf_dynptr *src,
 const struct bpf_dynptr *dst, const struct bpf_dynptr *iv) __ksym;
 int bpf_dynptr_from_xdp(struct xdp_md *x, u64 flags, struct bpf_dynptr *ptr__uninit) __ksym;
+int bpf_dynptr_adjust(const struct bpf_dynptr *p, __u32 start, __u32 end) __ksym;
 
 struct __crypto_ctx_value {
     struct bpf_crypto_ctx __kptr * ctx;
@@ -35,7 +36,7 @@ const volatile unsigned int len = 16;
 __u32 key_len, authsize;
 __u8 key[256] = {};
 
-char cipher[MAX_PAYLOAD];
+char deciphered[MAX_PAYLOAD];
 char empty[MAX_PAYLOAD] = "";
 
 struct tdshdr {
@@ -136,38 +137,9 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 
 	key = 0;
 
-	// TODO: investigate the need for this -1 later
-	#ifdef HAS_TLS
-	void *payload_addr = (void *) (tds_h + 1) - 1;
-	#else
 	void *payload_addr = (void *) (tds_h + 1);
-	#endif
 	if(payload_addr > data_end)
 		return XDP_DROP;
-	
-	__u32 payload_len = data_end - payload_addr;
-	if (payload_len > MAX_PAYLOAD - 1)
-		payload_len = MAX_PAYLOAD - 1;
-
-	char *payload = bpf_map_lookup_elem(&payload_map, &key);
-	if (!payload)
-    	return XDP_DROP;
-
-	bpf_printk("%s", payload);
-	bpf_printk("%s", cipher);
-	/*__builtin_memset(payload, 0, 1024);
-	__builtin_memset(payload + 1024, 0, 432);*/
-
-	//__builtin_memcpy(payload, payload_addr, payload_len);
-
-	for (int i = 0; i < MAX_PAYLOAD; i++) {
-		if(payload_addr + i >= data_end)
-			break;
-		payload[i] = *((unsigned char *)payload_addr + i);
-	}
-	payload[payload_len] = '\0';
-	
-	bpf_printk("%s", payload);
 
 	#ifdef HAS_TLS
 
@@ -184,21 +156,18 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 		return XDP_DROP;
 	}
 
-	bpf_dynptr_from_mem(payload, MAX_PAYLOAD, 0, &psrc);
-	bpf_dynptr_from_mem(cipher, MAX_PAYLOAD, 0, &pdst);
+	bpf_dynptr_from_xdp(xdp_ctx, 0, &psrc);
+	bpf_dynptr_from_mem(deciphered, MAX_PAYLOAD, 0, &pdst);
 
-	int ret = bpf_crypto_encrypt(ctx, &psrc, &pdst, NULL);
-	bpf_printk("encrypt ret=%d %s\n", ret, payload);
-	bpf_printk("%s", cipher);
+	bpf_dynptr_adjust(&psrc, 68, 1508);
+	bpf_dynptr_adjust(&pdst, 68, 1508);
 
-	// We probably won't even need this in decrypt, so this shouldn't be a big problem.
-	// Also, we can use a map to store the query
-	/*for (int i = 0; i < 100; i++) {
-		if(payload_addr + i >= data_end)
-			break;
-		//payload[i] = *((unsigned char *)payload_addr + i);
-		*((unsigned char *)payload_addr + i) = cipher[i];
-	}*/
+	int ret = bpf_crypto_decrypt(ctx, &psrc, &pdst, NULL);
+	if(ret < 0) {
+		bpf_printk("Error while decrypting payload %d", ret);
+		return XDP_DROP;
+	}
+	bpf_printk("%s", deciphered);
 
 	#endif
 
@@ -212,16 +181,13 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 	}
 	bpf_printk("%s", val1);*/
 
-	__u32 *val1_test = bpf_map_lookup_elem(&signature_array_test, payload);
+	__u32 *val1_test = bpf_map_lookup_elem(&signature_array_test, deciphered);
 	if (!val1_test) {
 		bpf_printk("Couldn't find the signature!");
         return XDP_ABORTED;
 	}
 	
 	bpf_printk("%d", val1_test);
-
-	// Clean payload string
-	bpf_map_update_elem(&payload_map, &key, empty, BPF_ANY);
 
     return XDP_PASS;
 }
@@ -260,7 +226,7 @@ SEC("syscall")
 int handle_openat(struct trace_event_raw_sys_enter *ctx)
 {
     __builtin_memcpy(&key, "xablaxablaxablau", sizeof("xablaxablaxablau"));
-    __builtin_memcpy(&cipher, "xauxau", sizeof("xauxau"));
+    //__builtin_memcpy(&cipher, "xauxau", sizeof("xauxau"));
 	struct bpf_crypto_ctx *cctx;
 	struct bpf_crypto_params params = {
 		.type = "skcipher",
