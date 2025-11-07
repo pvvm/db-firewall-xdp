@@ -28,7 +28,8 @@ int bpf_crypto_encrypt(struct bpf_crypto_ctx *ctx, const struct bpf_dynptr *src,
 const struct bpf_dynptr *dst, const struct bpf_dynptr *iv) __ksym;
 int bpf_crypto_decrypt(struct bpf_crypto_ctx *ctx, const struct bpf_dynptr *src,
 const struct bpf_dynptr *dst, const struct bpf_dynptr *iv) __ksym;
-int bpf_dynptr_from_xdp(struct xdp_md *x, u64 flags, struct bpf_dynptr *ptr__uninit) __ksym;
+int bpf_dynptr_from_skb(struct __sk_buff *s, u64 flags, struct bpf_dynptr *ptr__uninit) __ksym;
+int bpf_dynptr_adjust(const struct bpf_dynptr *p, __u32 start, __u32 end) __ksym;
 
 struct __crypto_ctx_value {
     struct bpf_crypto_ctx __kptr * ctx;
@@ -119,30 +120,13 @@ int encrypt_pkt(struct __sk_buff *skb)
 	if(payload_addr > data_end)
 		return TC_ACT_SHOT;
 
-	bpf_printk("%s", payload_addr);
+	bpf_printk("BEFORE ENCRYPTING %s", payload_addr);
 
 	struct __crypto_ctx_value *v;
     struct bpf_crypto_ctx *ctx;
     struct bpf_dynptr psrc, pdst;
 
 	__u32 key = 0;
-
-	__u32 payload_len = data_end - payload_addr;
-	if (payload_len > MAX_PAYLOAD - 1)
-		payload_len = MAX_PAYLOAD - 1;
-
-	char *payload = bpf_map_lookup_elem(&payload_map, &key);
-	if (!payload)
-    	return TC_ACT_SHOT;
-
-	for (int i = 0; i < MAX_PAYLOAD; i++) {
-		if(payload_addr + i >= data_end)
-			break;
-		payload[i] = *((unsigned char *)payload_addr + i);
-	}
-	payload[payload_len] = '\0';
-	
-	bpf_printk("%s", payload);
 
 	v = bpf_map_lookup_elem(&__crypto_ctx_map, &key);
     if (!v) {
@@ -155,14 +139,17 @@ int encrypt_pkt(struct __sk_buff *skb)
 		return TC_ACT_SHOT;
 	}
 
-	bpf_dynptr_from_mem(payload, MAX_PAYLOAD, 0, &psrc);
-	bpf_dynptr_from_mem(cipher, MAX_PAYLOAD, 0, &pdst);
+	bpf_dynptr_from_skb(skb, 0, &psrc);
+	bpf_dynptr_from_skb(skb, 0, &pdst);
+
+	bpf_dynptr_adjust(&psrc, 68, 1508);
+	bpf_dynptr_adjust(&pdst, 68, 1508);
 
 	int ret = bpf_crypto_encrypt(ctx, &psrc, &pdst, NULL);
-	bpf_printk("encrypt ret=%d %s\n", ret, payload);
-	bpf_printk("%s", cipher);
-
-	bpf_map_update_elem(&payload_map, &key, empty, BPF_ANY);
+	if(ret < 0) {
+		bpf_printk("Error while encrypting %d", ret);
+	}
+	bpf_printk("AFTER ENCRYPTING %s", payload_addr);
 
 	return TC_ACT_OK;
 }
@@ -201,7 +188,7 @@ SEC("syscall")
 int handle_openat(struct trace_event_raw_sys_enter *ctx)
 {
     __builtin_memcpy(&key, "xablaxablaxablau", sizeof("xablaxablaxablau"));
-    __builtin_memcpy(&cipher, "xauxau", sizeof("xauxau"));
+    //__builtin_memcpy(&cipher, "xauxau", sizeof("xauxau"));
 	struct bpf_crypto_ctx *cctx;
 	struct bpf_crypto_params params = {
 		.type = "skcipher",

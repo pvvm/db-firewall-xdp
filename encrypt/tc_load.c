@@ -36,7 +36,11 @@ static const char *__doc__ = "XDP loader and stats program\n"
 #include "../common/common_params.h"
 #include "../common/common_user_bpf_xdp.h"
 
-#define PKT_SIZE 1514
+// Packet size needs to be divisible by 16 (AES requirement)
+//#define PKT_SIZE 1504
+
+// Packet size -68 (header length) is divisible by 16
+#define PKT_SIZE 1508
 
 #define SRC_MAC {0xf4,0x52,0x14,0x48,0x88,0x20}
 
