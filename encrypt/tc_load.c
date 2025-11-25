@@ -36,29 +36,47 @@ static const char *__doc__ = "XDP loader and stats program\n"
 #include "../common/common_params.h"
 #include "../common/common_user_bpf_xdp.h"
 
+#define LIMIT_PACKETS 100000
+
 // Packet size needs to be divisible by 16 (AES requirement)
 //#define PKT_SIZE 1504
 
 // Packet size -68 (header length) is divisible by 16
 #define PKT_SIZE 1508
 
+
+// 2: 1-1
+// 4: 1-3
+// 8: 1-7
+// 16: 1-15
+// 32: 1-31
+#define PROPORTION 2
+
+#define SEND_TO_APP_SERVERS true
+
 #define SRC_MAC {0xf4,0x52,0x14,0x48,0x88,0x20}
-
-#define DEST_MAC {0xf4,0x52,0x14,0x88,0x84,0xf0}
-
-/*#define SRC_IP_1 10
-#define SRC_IP_2 20
-#define SRC_IP_3 0
-#define SRC_IP_4 8
-
-#define DEST_IP_1 10
-#define DEST_IP_2 20
-#define DEST_IP_3 0
-#define DEST_IP_4 7*/
 #define SRC_IP "10.20.0.8"
-#define DEST_IP "10.20.0.7"
+
+#define DEST_MAC_B1 {0xf4,0x52,0x14,0x88,0x84,0xf0}
+#define DEST_IP_B1 "10.20.0.7"
+#define DEST_MAC_B2 {0xf4,0x52,0x14,0x88,0x84,0xf0}
+#define DEST_IP_B2 "10.20.0.7"
+
+#define DEST_MAC_C1 {0xf4,0x52,0x14,0x88,0x84,0xf0}
+#define DEST_IP_C1 "10.20.0.7"
+#define DEST_MAC_C2 {0xf4,0x52,0x14,0x88,0x84,0xf0}
+#define DEST_IP_C2 "10.20.0.7"
+#define DEST_MAC_D1 {0xf4,0x52,0x14,0x88,0x84,0xf0}
+#define DEST_IP_D1 "10.20.0.7"
+#define DEST_MAC_D2 {0xf4,0x52,0x14,0x88,0x84,0xf0}
+#define DEST_IP_D2 "10.20.0.7"
 
 #define SQL_QUERY "SELECT COUNT(*) AS total_employees FROM employees"
+
+bool b1_or_b2 = false;
+
+bool c1_or_c2 = false;
+bool d1_or_d2 = false;
 
 static const char *default_filename = "tc_prog_kern.o";
 
@@ -66,10 +84,23 @@ static const char *default_progname = "encrypt_pkt";
 
 bool stop = false;
 
+int continue_sending = 0;
+
+int i = 0;
+
+uint64_t *array_time_c;
+uint64_t *array_time_d;
+
+uint32_t send_c_counter = 0;
+uint32_t send_d_counter = 0;
 
 struct config cfg = {
 		.ifindex   = -1,
 		.do_unload = false,
+};
+
+struct recv_thread_arg {
+	int socket_fd;
 };
 
 
@@ -152,43 +183,100 @@ static void exit_application(int signal)
 	}
 }
 
-int send_pkt(int ifindex) {
-	if (ifindex == 0) return -1;
+int send_pkt(int ifindex, int fd, int server_c_d, __u32 seq_num) {
 
-	int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
-	if (fd < 0) {
-		printf("Error while creating socket");
+	if (ifindex == 0)
 		return -1;
-	}
+
+	struct sockaddr_ll saddr = {0};
+	saddr.sll_family = AF_PACKET;
+	saddr.sll_ifindex = ifindex;
+	saddr.sll_halen = ETH_ALEN;
 
 	unsigned char buf[PKT_SIZE];
 	memset(buf, 0, PKT_SIZE);
 
 	struct ethhdr *eth_h = (struct ethhdr *)buf;
 	unsigned char src_mac[6] = SRC_MAC;
-	unsigned char dest_mac[6] = DEST_MAC;
+	if(SEND_TO_APP_SERVERS) {
+		if(server_c_d) {
+			if(c1_or_c2) {
+				unsigned char dest_mac[6] = DEST_MAC_C1;
+				memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+				memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+			} else {
+				unsigned char dest_mac[6] = DEST_MAC_C2;
+				memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+				memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+			}
+		} else {
+			if(d1_or_d2) {
+				unsigned char dest_mac[6] = DEST_MAC_D1;
+				memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+				memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+			} else {
+				unsigned char dest_mac[6] = DEST_MAC_D2;
+				memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+				memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+			}
+		}
+	} else {
+		if(b1_or_b2) {
+			unsigned char dest_mac[6] = DEST_MAC_B1;
+			memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+			memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+		} else {
+			unsigned char dest_mac[6] = DEST_MAC_B2;
+			memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+			memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+		}
+	}
 	eth_h->h_proto = htons(ETH_P_IP);
 	memcpy(eth_h->h_source, src_mac, ETH_ALEN);
-	memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
 	
 	struct iphdr *ip_h = (struct iphdr *)((char *)buf + sizeof(struct ethhdr));
 	ip_h->version = 4;
 	ip_h->ihl = 5;
 	ip_h->tot_len = htons(PKT_SIZE - sizeof(struct ethhdr));
 	ip_h->protocol = IPPROTO_TCP;
-	//ip_h->saddr = htonl((SRC_IP_1 << 24) | (SRC_IP_2 << 16) | (SRC_IP_3 << 8) | SRC_IP_4);
-	//ip_h->daddr = htonl((DEST_IP_1 << 24) | (DEST_IP_2 << 16) | (DEST_IP_3 << 8) | DEST_IP_4);
 	ip_h->saddr = inet_addr(SRC_IP);
-	ip_h->daddr = inet_addr(DEST_IP);
 	ip_h->id = 0;
 	ip_h->ttl = 64;
 	ip_h->check = 0;
+
+	if(SEND_TO_APP_SERVERS) {
+		if(server_c_d) {
+			if(c1_or_c2) {
+				ip_h->daddr = inet_addr(DEST_IP_C1);
+			} else {
+				ip_h->daddr = inet_addr(DEST_IP_C2);
+			}
+			c1_or_c2 = !c1_or_c2;
+		} else {
+			if(d1_or_d2) {
+				ip_h->daddr = inet_addr(DEST_IP_D1);
+			} else {
+				ip_h->daddr = inet_addr(DEST_IP_D2);
+			}
+			d1_or_d2 = !d1_or_d2;
+		}
+	} else {
+		if(b1_or_b2) {
+			ip_h->daddr = inet_addr(DEST_IP_B1);
+		} else {
+			ip_h->daddr = inet_addr(DEST_IP_B2);
+		}
+		b1_or_b2 = !b1_or_b2;
+	}
 	
 	struct tcphdr *tcp_h = (struct tcphdr *)((char *)ip_h + sizeof(struct iphdr));
 	tcp_h->source = htons(123);
 	tcp_h->dest = htons(456);
 	tcp_h->doff = 5;	
 	tcp_h->check = 0;
+	tcp_h->seq = htonl(seq_num);
+	if(server_c_d)
+		tcp_h->urg = 1;
 
 	struct tlshdr *tls_h = (struct tlshdr *)((char *)tcp_h + sizeof(struct tcphdr));
 	tls_h->version = 77;
@@ -198,18 +286,43 @@ int send_pkt(int ifindex) {
 	
 	unsigned char *payload = (unsigned char *) ((char *)tds_h + sizeof(struct tdshdr));
 	memcpy(payload, SQL_QUERY, sizeof(SQL_QUERY));
-	printf("%s", payload);
-	
-	struct sockaddr_ll saddr = {0};
-	saddr.sll_family = AF_PACKET;
-	saddr.sll_ifindex = ifindex;
-	saddr.sll_halen = ETH_ALEN;
-	memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+	//printf("%s", payload);
 	
 	ssize_t nw = sendto(fd, buf, PKT_SIZE, 0, (struct sockaddr*)&saddr, sizeof(saddr));
-	if (nw < 0) perror("sendto");
-	close(fd);
+	if (nw < 0) {
+		printf("Error while running sendto\n");
+	}
 	return 0;
+}
+
+void* recv_pkt(void* arg) {
+	struct recv_thread_arg * recv_arg = (struct recv_thread_arg *) arg;
+
+	unsigned char buffer[PKT_SIZE];
+	/*int offset = sizeof(struct tdshdr) + sizeof(struct tlshdr) +
+		sizeof(struct tcphdr) + sizeof(struct iphdr) + sizeof(struct ethhdr);*/
+		
+	int tcp_offset = sizeof(struct iphdr) + sizeof(struct ethhdr);
+	struct timespec recv_time;
+
+	while(i < LIMIT_PACKETS) {
+		int n = recvfrom(recv_arg->socket_fd, buffer, sizeof(buffer), 0, NULL, NULL);
+        if (n < 0) {
+            continue;
+        }
+		struct tcphdr* tcp_h = (struct tcphdr *) (buffer + tcp_offset);
+		//const char *payload = (const char *) ((char *)buffer + offset);
+		//printf("SQL response received %s\n", payload);
+		__u32 seq_num = ntohl(tcp_h->seq);
+
+		clock_gettime(CLOCK_REALTIME, &recv_time);
+		if(tcp_h->urg) {
+			array_time_c[seq_num] = (recv_time.tv_sec * 1000000000LL + recv_time.tv_nsec) - array_time_c[seq_num];
+		} else {
+			array_time_d[seq_num] = (recv_time.tv_sec * 1000000000LL + recv_time.tv_nsec) - array_time_d[seq_num];
+		}
+	}
+    return NULL;
 }
 
 int main(int argc, char **argv)
@@ -340,14 +453,89 @@ int main(int argc, char **argv)
         return 1;
     }*/
 
-    int i = 0;
-    while(i == 0) {
-        (void)!scanf("%d", &i);
-		send_pkt(if_nametoindex(cfg.ifname));
-        //if(scanf("%d", &i) == -1)
-        //	printf("something");
+	array_time_c = malloc(LIMIT_PACKETS * sizeof(uint64_t));
+    array_time_d = malloc(LIMIT_PACKETS * sizeof(uint64_t));
+    for(int i = 0; i < LIMIT_PACKETS; i++) {
+        array_time_c[i] = 0;
+        array_time_d[i] = 0;
     }
 
+	int socket_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+	if (socket_fd < 0) {
+		printf("Error while creating socket");
+		return -1;
+	}
+
+	struct sockaddr_ll addr = {};
+    addr.sll_family   = AF_PACKET;
+    addr.sll_ifindex  = if_nametoindex(cfg.ifname);
+    addr.sll_protocol = htons(ETH_P_ALL);
+
+	if (bind(socket_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        printf("Error while binding socket");
+		close(socket_fd);
+        goto cleanup;
+    }
+
+	pthread_t recv_thread;
+	struct recv_thread_arg arg = {socket_fd};
+	pthread_create(&recv_thread, NULL, recv_pkt, &arg);
+
+	int server_c_d = 0;
+	__u32 seq_num = 0;
+
+	struct timespec send_time;
+
+    /*while(continue_sending == 0) {
+        (void)!scanf("%d", &continue_sending);*/
+	for(i = 0; i < LIMIT_PACKETS; i++) {
+		if(rand() % PROPORTION == 0) {
+			server_c_d = 1;
+			send_c_counter++;
+		} else {
+			server_c_d = 0;
+			send_d_counter++;
+		}
+		send_pkt(if_nametoindex(cfg.ifname), socket_fd, server_c_d, seq_num);
+        
+		clock_gettime(CLOCK_REALTIME, &send_time);
+		if(server_c_d) {
+			array_time_c[seq_num] = send_time.tv_sec * 1000000000LL + send_time.tv_nsec;
+		} else {
+			array_time_d[seq_num] = send_time.tv_sec * 1000000000LL + send_time.tv_nsec;
+		}
+		seq_num++;
+    }
+
+	double latency_per_pkt;
+	double avg_latency_c = 0;
+    double avg_latency_d = 0;
+    uint64_t num_recvd_pkts_c = 0;
+    uint64_t num_recvd_pkts_d = 0;
+
+	for(int i = 0; i < LIMIT_PACKETS; i++) {
+        latency_per_pkt = (double)array_time_c[i];
+        //if(latency_per_pkt < 1000000 && latency_per_pkt != 0) {
+            avg_latency_c += latency_per_pkt;
+            num_recvd_pkts_c += 1;
+        //}
+
+        latency_per_pkt = (double)array_time_d[i];
+        //if(latency_per_pkt < 1000000 && latency_per_pkt != 0) {
+            avg_latency_d += latency_per_pkt;
+            num_recvd_pkts_d += 1;
+        //}
+    }
+
+	printf("Average latency for %lu packets received from C: %.02f\n\n", num_recvd_pkts_c, avg_latency_c / num_recvd_pkts_c);
+
+    printf("Average latency for %lu packets received from D: %.02f\n\n", num_recvd_pkts_d, avg_latency_d / num_recvd_pkts_d);
+
+	printf("Rate of packets received in C: %f\nRate of packets received in D: %f\n",
+        (double) num_recvd_pkts_c / send_c_counter,
+        (double) num_recvd_pkts_d / send_d_counter);
+
+	close(socket_fd);
 cleanup:
     err = bpf_tc_detach(&hook, &opts);
 	if (err) {

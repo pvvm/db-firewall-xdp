@@ -38,7 +38,14 @@ static const char *__doc__ = "XDP loader and stats program\n"
 #include "../common/common_params.h"
 #include "../common/common_user_bpf_xdp.h"
 
-#define MAX_NUMBER_CORES 8
+// Packet size -68 (header length) is divisible by 16
+#define PKT_SIZE 1508
+
+#define SRC_MAC {0xf4,0x52,0x14,0x88,0x84,0xf0}
+#define DEST_MAC {0xf4,0x52,0x14,0x48,0x88,0x20}
+
+#define SRC_IP "10.20.0.7"
+#define DEST_IP "10.20.0.8"
 
 static const char *default_filename = "xdp_prog_kern.o";
 
@@ -112,6 +119,54 @@ MYSQL * start_sql_server() {
     }
 	
 	return conn;
+}
+
+int send_pkt(int socket_fd, char *response, struct sockaddr_ll send_addr, struct tcphdr *recvd_tcp_h) {
+
+	unsigned char buf[PKT_SIZE];
+	memset(buf, 0, PKT_SIZE);
+
+	struct ethhdr *eth_h = (struct ethhdr *)buf;
+	unsigned char src_mac[6] = SRC_MAC;
+	unsigned char dest_mac[6] = DEST_MAC;
+	eth_h->h_proto = htons(ETH_P_IP);
+	memcpy(eth_h->h_source, src_mac, ETH_ALEN);
+	memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+	
+	struct iphdr *ip_h = (struct iphdr *)((char *)buf + sizeof(struct ethhdr));
+	ip_h->version = 4;
+	ip_h->ihl = 5;
+	ip_h->tot_len = htons(PKT_SIZE - sizeof(struct ethhdr));
+	ip_h->protocol = IPPROTO_TCP;
+	ip_h->saddr = inet_addr(SRC_IP);
+	ip_h->daddr = inet_addr(DEST_IP);
+	ip_h->id = 0;
+	ip_h->ttl = 64;
+	ip_h->check = 0;
+	
+	struct tcphdr *tcp_h = (struct tcphdr *)((char *)ip_h + sizeof(struct iphdr));
+	tcp_h->source = htons(456);
+	tcp_h->dest = htons(123);
+	tcp_h->doff = 5;	
+	tcp_h->check = 0;
+	tcp_h->seq = recvd_tcp_h->seq;
+	tcp_h->urg = recvd_tcp_h->urg;
+
+	struct tlshdr *tls_h = (struct tlshdr *)((char *)tcp_h + sizeof(struct tcphdr));
+	tls_h->version = 77;
+
+	struct tdshdr *tds_h = (struct tdshdr *)((char *)tls_h + sizeof(struct tlshdr));
+	tds_h->window = 12;
+	
+	unsigned char *payload = (unsigned char *) ((char *)tds_h + sizeof(struct tdshdr));
+	memcpy(payload, response, strlen(response));
+	//printf("%s", payload);
+	
+	ssize_t nw = sendto(socket_fd, buf, PKT_SIZE, 0, (struct sockaddr*)&send_addr, sizeof(send_addr));
+	if (nw < 0) {
+		printf("Error while executing sendto\n");
+	}
+	return 0;
 }
 
 int find_map_fd(struct bpf_object *bpf_obj, const char *mapname)
@@ -322,16 +377,27 @@ int main(int argc, char **argv)
 
 	int offset = sizeof(struct tdshdr) + sizeof(struct tlshdr) +
 		sizeof(struct tcphdr) + sizeof(struct iphdr) + sizeof(struct ethhdr);
+	int tcp_offset = sizeof(struct iphdr) + sizeof(struct ethhdr);
 
-	unsigned char buffer[1508];
-	char response[1508];
+	unsigned char buffer[PKT_SIZE];
+	char response[PKT_SIZE];
+
+	struct sockaddr_ll send_addr = {0};
+	send_addr.sll_family = AF_PACKET;
+	send_addr.sll_ifindex = if_nametoindex(cfg.ifname);
+	send_addr.sll_halen = ETH_ALEN;
+	unsigned char dest_mac[6] = DEST_MAC;
+	memcpy(send_addr.sll_addr, dest_mac, ETH_ALEN);
+
     while (1) {
+		memset(buffer, 0, PKT_SIZE);
         int n = recvfrom(sql_server_fd, buffer, sizeof(buffer), 0, NULL, NULL);
         if (n < 0) {
             continue;
         }
+		struct tcphdr *tcp_h = (struct tcphdr *) (buffer + tcp_offset);
 		const char *payload = (const char *) ((char *)buffer + offset);
-		printf("SQL query received %s\n", payload);
+		//printf("SQL query received %s\n", payload);
 		if(mysql_query(conn, payload)) {
 			printf("ERROR");
             continue;
@@ -339,9 +405,15 @@ int main(int argc, char **argv)
 
 		MYSQL_RES *res = mysql_store_result(conn);
 		MYSQL_ROW row = mysql_fetch_row(res);
-		if (row) {
+		/*if (row) {
 			printf("Result: %s\n", row[0]);
-		}
+		}*/
+		memset(response, 0, PKT_SIZE);
+		memcpy(response, row[0], strlen(row[0]));
+
+		mysql_free_result(res);
+
+		send_pkt(sql_server_fd, response, send_addr, tcp_h);
     }
 
 unload:
@@ -350,6 +422,8 @@ unload:
     if (err) {
         fprintf(stderr, "Couldn't detach XDP program on iface '%s' : (%d)\n", cfg.ifname, err);
 	}
+
+	mysql_close(conn);
 
 cleanup:
     bpf_object__close(obj);
