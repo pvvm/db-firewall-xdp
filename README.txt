@@ -12,16 +12,7 @@ sudo chmod +x /usr/sbin/bpftool
 Fix error of asm/types.h link:
 sudo ln -s /usr/include/x86_64-linux-gnu/asm /usr/include/asm
 
-Install clang-16 and llc-16 (Ubuntu 22.04):
-wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
-sudo add-apt-repository "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-16 main"
-sudo apt install clang-16
-sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-16 100
-sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-16 100
-sudo apt install llvm-16
-sudo update-alternatives --install /usr/bin/llc llc /usr/bin/llc-16 100
-
-CLANG=clang-16 LLC=llc-16 ./configure
+./configure
 make
 
 Note:
@@ -38,3 +29,8 @@ sudo ./xdp_load_and_stats --dev interface-id --unload-all
 
 Run TC program:
 sudo ./tc_load --dev interface_id
+
+
+
+Using Employees DB:
+https://github.com/datacharmer/test_db

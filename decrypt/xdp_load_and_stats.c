@@ -29,8 +29,11 @@ static const char *__doc__ = "XDP loader and stats program\n"
 #include <linux/if_ether.h>
 #include <linux/ip.h>
 #include <linux/tcp.h>
+#include <linux/if_packet.h>
 
 #include <arpa/inet.h>  // For htons() and inet_addr()
+
+#include <mysql/mysql.h>
 
 #include "../common/common_params.h"
 #include "../common/common_user_bpf_xdp.h"
@@ -41,12 +44,26 @@ static const char *default_filename = "xdp_prog_kern.o";
 
 static const char *default_progname = "decrypt_pkt";
 
-bool stop = false;
-
+struct bpf_object *obj = NULL;
 
 struct config cfg = {
 		.ifindex   = -1,
 		.do_unload = false,
+};
+
+struct tdshdr {
+	__u8 type;
+	__u8 status;
+	__u16 length;
+	__u16 spid;
+	__u8 pkt_id;
+	__u8 window;
+};
+
+struct tlshdr {
+	__u8 content_type;
+	__u16 version;
+	__u16 length;
 };
 
 static const struct option_wrapper long_options[] = {
@@ -83,6 +100,20 @@ static const struct option_wrapper long_options[] = {
 	{{0, 0, NULL,  0 }}
 };
 
+MYSQL * start_sql_server() {
+	MYSQL *conn = mysql_init(NULL);
+	if(!conn) {
+		printf("Error while initializing MySQL\n");
+		return NULL;
+	}
+	if (!mysql_real_connect(conn, "localhost", "root", "", "employees", 0, NULL, 0)) {
+        printf("Error connecting to employees DB\n");
+        return NULL;
+    }
+	
+	return conn;
+}
+
 int find_map_fd(struct bpf_object *bpf_obj, const char *mapname)
 {
 	struct bpf_map *map;
@@ -102,7 +133,6 @@ int find_map_fd(struct bpf_object *bpf_obj, const char *mapname)
 
 static void exit_application(int signal)
 {
-	stop = true;
 	int err;
 
 	cfg.unload_all = true;
@@ -111,15 +141,15 @@ static void exit_application(int signal)
 		fprintf(stderr, "Couldn't detach XDP program on iface '%s' : (%d)\n",
 			cfg.ifname, err);
 	}
+	bpf_object__close(obj);
+	exit(1);
 }
 
 int main(int argc, char **argv)
 {
     struct xdp_program *xdp_prog;
     char errmsg[1024];
-    struct bpf_object *obj = NULL;
     struct bpf_program *prog;
-    struct bpf_link *link = NULL;
     int err;
 
 	/* Global shutdown handler */
@@ -233,13 +263,88 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    int i = 0;
+	MYSQL *conn = start_sql_server();
+	if(!conn) {
+		printf("Error while configuring MySQL server\n");
+		goto unload;
+	}
+
+	/*int sql_server_fd = socket(AF_INET, SOCK_STREAM, 0);
+	if(sql_server_fd < 0) {
+		printf("Error while creating SQL socket\n");
+		goto unload;
+	}
+
+	struct sockaddr_in address;
+	address.sin_family = AF_INET;
+    address.sin_addr.s_addr = INADDR_ANY;
+    address.sin_port = htons(1234);
+
+	if (bind(sql_server_fd, (struct sockaddr*)&address, sizeof(address)) < 0) {
+		printf("Error while binding to SQL server socket\n");
+		goto unload;
+	}
+	if (listen(sql_server_fd, 3) < 0) {
+		printf("Error while listening on SQL server socket\n");
+		goto unload;
+	}*/
+
+	int sql_server_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+	if(sql_server_fd < 0) {
+		printf("Error while creating socket for SQL\n");
+		goto unload;
+	}
+
+	/*struct ifreq ifr = {};
+    strncpy(ifr.ifr_name, "enp130s0", IFNAMSIZ);
+    if (ioctl(sql_server_fd, SIOCGIFINDEX, &ifr) < 0) {
+        printf("Error while setting config");
+        goto unload;
+    }*/
+
+	struct sockaddr_ll addr = {};
+    addr.sll_family   = AF_PACKET;
+    addr.sll_ifindex  = if_nametoindex(cfg.ifname);
+    addr.sll_protocol = htons(ETH_P_ALL);
+
+	if (bind(sql_server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        printf("Error while binding socket");
+        goto unload;
+    }
+	printf("Listening...\n");
+
+    /*int i = 0;
     while(i == 0) {
         (void)!scanf("%d", &i);
         //if(scanf("%d", &i) == -1)
         //	printf("something");
+    }*/
+
+	int offset = sizeof(struct tdshdr) + sizeof(struct tlshdr) +
+		sizeof(struct tcphdr) + sizeof(struct iphdr) + sizeof(struct ethhdr);
+
+	unsigned char buffer[1508];
+	char response[1508];
+    while (1) {
+        int n = recvfrom(sql_server_fd, buffer, sizeof(buffer), 0, NULL, NULL);
+        if (n < 0) {
+            continue;
+        }
+		const char *payload = (const char *) ((char *)buffer + offset);
+		printf("SQL query received %s\n", payload);
+		if(mysql_query(conn, payload)) {
+			printf("ERROR");
+            continue;
+		}
+
+		MYSQL_RES *res = mysql_store_result(conn);
+		MYSQL_ROW row = mysql_fetch_row(res);
+		if (row) {
+			printf("Result: %s\n", row[0]);
+		}
     }
 
+unload:
     cfg.unload_all = true;
     err = do_unload(&cfg);
     if (err) {
@@ -247,7 +352,6 @@ int main(int argc, char **argv)
 	}
 
 cleanup:
-    bpf_link__destroy(link);
     bpf_object__close(obj);
     return err != 0;
 }

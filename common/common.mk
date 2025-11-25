@@ -38,7 +38,7 @@ EXTRA_DEPS +=
 # BPF-prog kern and userspace shares struct via header file:
 KERN_USER_H ?= $(wildcard common_kern_user.h)
 
-CFLAGS += -I$(LIB_DIR)/install/include $(EXTRA_CFLAGS)
+CFLAGS += -I$(LIB_DIR)/install/include $(EXTRA_CFLAGS) $(shell mysql_config --cflags)
 BPF_CFLAGS += -I$(LIB_DIR)/install/include $(EXTRA_CFLAGS)
 LDFLAGS += -L$(LIB_DIR)/install/lib
 
@@ -110,7 +110,7 @@ $(COMMON_OBJS):	%.o: %.h
 
 $(USER_TARGETS): %: %.c  $(OBJECT_LIBBPF) $(OBJECT_LIBXDP) Makefile $(COMMON_MK) $(COMMON_OBJS) $(KERN_USER_H) $(EXTRA_DEPS)
 	$(QUIET_CC)$(CC) -Wall $(CFLAGS) $(LDFLAGS) -o $@ $(COMMON_OBJS) $(LIB_OBJS) -lpthread \
-	 $< $(LDLIBS)
+	 $< $(LDLIBS) $(shell mysql_config --libs)
 
 # Todo: Remove Xclang and -fdump-record-layouts later
 #		-Xclang \

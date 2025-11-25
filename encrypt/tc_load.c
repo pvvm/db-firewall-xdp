@@ -58,6 +58,8 @@ static const char *__doc__ = "XDP loader and stats program\n"
 #define SRC_IP "10.20.0.8"
 #define DEST_IP "10.20.0.7"
 
+#define SQL_QUERY "SELECT COUNT(*) AS total_employees FROM employees"
+
 static const char *default_filename = "tc_prog_kern.o";
 
 static const char *default_progname = "encrypt_pkt";
@@ -195,7 +197,7 @@ int send_pkt(int ifindex) {
 	tds_h->window = 12;
 	
 	unsigned char *payload = (unsigned char *) ((char *)tds_h + sizeof(struct tdshdr));
-	memcpy(payload, "olha aqui a assinatura!", sizeof("olha aqui a assinatura!"));
+	memcpy(payload, SQL_QUERY, sizeof(SQL_QUERY));
 	printf("%s", payload);
 	
 	struct sockaddr_ll saddr = {0};

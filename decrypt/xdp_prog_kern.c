@@ -141,6 +141,8 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 	if(payload_addr > data_end)
 		return XDP_DROP;
 
+	bpf_printk("Before: %s", payload_addr);
+
 	#ifdef HAS_TLS
 
 	key = 0;
@@ -167,7 +169,12 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 		bpf_printk("Error while decrypting payload %d", ret);
 		return XDP_DROP;
 	}
-	bpf_printk("%s", deciphered);
+	bpf_printk("Result: %s", deciphered);
+	if(payload_addr + 1024 > data_end) {
+		return XDP_DROP;
+	}
+	__builtin_memcpy(payload_addr, deciphered, 1024);
+	bpf_printk("Result 2: %s", payload_addr);
 
 	#endif
 
@@ -182,12 +189,12 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 	bpf_printk("%s", val1);*/
 
 	__u32 *val1_test = bpf_map_lookup_elem(&signature_array_test, deciphered);
-	if (!val1_test) {
-		bpf_printk("Couldn't find the signature!");
+	if (val1_test) {
+		bpf_printk("Found the signature and filtering!");
         return XDP_ABORTED;
 	}
 	
-	bpf_printk("%d", val1_test);
+	//bpf_printk("%d", val1_test);
 
     return XDP_PASS;
 }
