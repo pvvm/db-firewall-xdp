@@ -36,7 +36,8 @@ static const char *__doc__ = "XDP loader and stats program\n"
 #include "../common/common_params.h"
 #include "../common/common_user_bpf_xdp.h"
 
-#define LIMIT_PACKETS 100000
+//#define LIMIT_PACKETS 1000000
+#define LIMIT_PACKETS 10000
 
 // Packet size needs to be divisible by 16 (AES requirement)
 //#define PKT_SIZE 1504
@@ -88,8 +89,13 @@ int continue_sending = 0;
 
 int i = 0;
 
-uint64_t *array_time_c;
-uint64_t *array_time_d;
+struct array_time {
+	uint64_t latency;
+	bool recvd;
+};
+
+struct array_time *array_time_c;
+struct array_time *array_time_d;
 
 uint32_t send_c_counter = 0;
 uint32_t send_d_counter = 0;
@@ -317,12 +323,34 @@ void* recv_pkt(void* arg) {
 
 		clock_gettime(CLOCK_REALTIME, &recv_time);
 		if(tcp_h->urg) {
-			array_time_c[seq_num] = (recv_time.tv_sec * 1000000000LL + recv_time.tv_nsec) - array_time_c[seq_num];
+			array_time_c[seq_num].latency = (recv_time.tv_sec * 1000000000LL + recv_time.tv_nsec) - array_time_c[seq_num].latency;
+			array_time_c[seq_num].recvd = true;
 		} else {
-			array_time_d[seq_num] = (recv_time.tv_sec * 1000000000LL + recv_time.tv_nsec) - array_time_d[seq_num];
+			array_time_d[seq_num].latency = (recv_time.tv_sec * 1000000000LL + recv_time.tv_nsec) - array_time_d[seq_num].latency;
+			array_time_d[seq_num].recvd = true;
 		}
 	}
     return NULL;
+}
+
+void* show_stats(void* arg) {
+	uint32_t last_c_counter = 0;
+	uint32_t last_d_counter = 0;
+
+	uint32_t interval_c_counter = 0;
+	uint32_t interval_d_counter = 0;
+	while(i < LIMIT_PACKETS) {
+		interval_c_counter = send_c_counter - last_c_counter;
+		interval_d_counter = send_d_counter - last_d_counter;
+
+		printf("C rate: %lf Gbps\n", (double) interval_c_counter * PKT_SIZE * 8 / 1e9);
+		printf("D rate: %lf Gbps\n\n", (double) interval_d_counter * PKT_SIZE * 8 / 1e9);
+
+		last_c_counter = send_c_counter;
+		last_d_counter = send_d_counter;
+		sleep(1);
+	}
+	return NULL;
 }
 
 int main(int argc, char **argv)
@@ -453,11 +481,13 @@ int main(int argc, char **argv)
         return 1;
     }*/
 
-	array_time_c = malloc(LIMIT_PACKETS * sizeof(uint64_t));
-    array_time_d = malloc(LIMIT_PACKETS * sizeof(uint64_t));
+	array_time_c = malloc(LIMIT_PACKETS * sizeof(struct array_time));
+    array_time_d = malloc(LIMIT_PACKETS * sizeof(struct array_time));
     for(int i = 0; i < LIMIT_PACKETS; i++) {
-        array_time_c[i] = 0;
-        array_time_d[i] = 0;
+        array_time_c[i].latency = 0;
+        array_time_d[i].latency = 0;
+		array_time_c[i].recvd = false;
+        array_time_d[i].recvd = false;
     }
 
 	int socket_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
@@ -476,6 +506,9 @@ int main(int argc, char **argv)
 		close(socket_fd);
         goto cleanup;
     }
+
+	pthread_t stats_thread;
+	pthread_create(&stats_thread, NULL, show_stats, NULL);
 
 	pthread_t recv_thread;
 	struct recv_thread_arg arg = {socket_fd};
@@ -500,9 +533,13 @@ int main(int argc, char **argv)
         
 		clock_gettime(CLOCK_REALTIME, &send_time);
 		if(server_c_d) {
-			array_time_c[seq_num] = send_time.tv_sec * 1000000000LL + send_time.tv_nsec;
+			array_time_c[seq_num].latency = send_time.tv_sec * 1000000000LL + send_time.tv_nsec;
 		} else {
-			array_time_d[seq_num] = send_time.tv_sec * 1000000000LL + send_time.tv_nsec;
+			array_time_d[seq_num].latency = send_time.tv_sec * 1000000000LL + send_time.tv_nsec;
+		}
+
+		for(int j = 0; j < 1000000; j++) {
+			rand();
 		}
 		seq_num++;
     }
@@ -514,22 +551,22 @@ int main(int argc, char **argv)
     uint64_t num_recvd_pkts_d = 0;
 
 	for(int i = 0; i < LIMIT_PACKETS; i++) {
-        latency_per_pkt = (double)array_time_c[i];
-        //if(latency_per_pkt < 1000000 && latency_per_pkt != 0) {
+        latency_per_pkt = (double)array_time_c[i].latency;
+        if(array_time_c[i].recvd) {
             avg_latency_c += latency_per_pkt;
             num_recvd_pkts_c += 1;
-        //}
+        }
 
-        latency_per_pkt = (double)array_time_d[i];
-        //if(latency_per_pkt < 1000000 && latency_per_pkt != 0) {
+        latency_per_pkt = (double)array_time_d[i].latency;
+        if(array_time_d[i].recvd) {
             avg_latency_d += latency_per_pkt;
             num_recvd_pkts_d += 1;
-        //}
+        }
     }
 
-	printf("Average latency for %lu packets received from C: %.02f\n\n", num_recvd_pkts_c, avg_latency_c / num_recvd_pkts_c);
+	printf("Average latency for %lu packets received from C: %.02f ns\n\n", num_recvd_pkts_c, avg_latency_c / num_recvd_pkts_c);
 
-    printf("Average latency for %lu packets received from D: %.02f\n\n", num_recvd_pkts_d, avg_latency_d / num_recvd_pkts_d);
+    printf("Average latency for %lu packets received from D: %.02f ns\n\n", num_recvd_pkts_d, avg_latency_d / num_recvd_pkts_d);
 
 	printf("Rate of packets received in C: %f\nRate of packets received in D: %f\n",
         (double) num_recvd_pkts_c / send_c_counter,
