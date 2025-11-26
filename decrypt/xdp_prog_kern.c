@@ -141,7 +141,7 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 	if(payload_addr > data_end)
 		return XDP_DROP;
 
-	bpf_printk("Before: %s", payload_addr);
+	//bpf_printk("Before: %s", payload_addr);
 
 	#ifdef HAS_TLS
 
@@ -169,12 +169,12 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 		bpf_printk("Error while decrypting payload %d", ret);
 		return XDP_DROP;
 	}
-	bpf_printk("Result: %s", deciphered);
+	//bpf_printk("Result: %s", deciphered);
 	if(payload_addr + 1024 > data_end) {
 		return XDP_DROP;
 	}
 	__builtin_memcpy(payload_addr, deciphered, 1024);
-	bpf_printk("Result 2: %s", payload_addr);
+	//bpf_printk("Result 2: %s", payload_addr);
 
 	#endif
 
@@ -257,7 +257,7 @@ int handle_openat(struct trace_event_raw_sys_enter *ctx)
 		return 0;
     }
 
-    bpf_printk("FIM");
+    //bpf_printk("FIM");
 
 	return 0;
 
