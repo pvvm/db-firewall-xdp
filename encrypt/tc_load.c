@@ -51,7 +51,7 @@ static const char *__doc__ = "XDP loader and stats program\n"
 // 8: 1-7
 // 16: 1-15
 // 32: 1-31
-#define PROPORTION 32
+#define PROPORTION 2
 
 // 10000000: 0.075 Mbps
 // 5000000: 0.149
@@ -74,9 +74,13 @@ static const char *__doc__ = "XDP loader and stats program\n"
 
 #define RATE 750000
 //#define RATE 350000
-//#define RATE 300000
+//#define RATE 50000
 
-#define SEND_TO_APP_SERVERS true
+
+// 2: send to 1 NF server (redirected to 3 apps)
+// 1: send to 4 app servers
+// 0: send to 2 NF servers (redirected to 2 apps)
+#define SEND_TO_APP_SERVERS 2
 
 #define SRC_MAC {0x9c,0xdc,0x71,0x5d,0x41,0x01}
 #define SRC_IP "192.168.6.1"
@@ -230,7 +234,12 @@ int send_pkt(int ifindex, int fd, int server_c_d, __u32 seq_num) {
 
 	struct ethhdr *eth_h = (struct ethhdr *)buf;
 	unsigned char src_mac[6] = SRC_MAC;
-	if(SEND_TO_APP_SERVERS) {
+	if(SEND_TO_APP_SERVERS == 2) {
+		unsigned char dest_mac[6] = DEST_MAC_B1;
+		memcpy(eth_h->h_dest, dest_mac, ETH_ALEN);
+		memcpy(saddr.sll_addr, dest_mac, ETH_ALEN);
+		
+	} else if(SEND_TO_APP_SERVERS == 1) {
 		if(server_c_d) {
 			if(c1_or_c2) {
 				unsigned char dest_mac[6] = DEST_MAC_C1;
@@ -276,7 +285,14 @@ int send_pkt(int ifindex, int fd, int server_c_d, __u32 seq_num) {
 	ip_h->ttl = 64;
 	ip_h->check = 0;
 
-	if(SEND_TO_APP_SERVERS) {
+	if(SEND_TO_APP_SERVERS == 2) {
+		ip_h->daddr = inet_addr(DEST_IP_B1);
+		if(server_c_d)
+			c1_or_c2 = !c1_or_c2;
+		else
+			d1_or_d2 = !d1_or_d2;
+
+	} else if(SEND_TO_APP_SERVERS == 1) {
 		if(server_c_d) {
 			if(c1_or_c2) {
 				ip_h->daddr = inet_addr(DEST_IP_C1);
@@ -307,8 +323,12 @@ int send_pkt(int ifindex, int fd, int server_c_d, __u32 seq_num) {
 	tcp_h->doff = 5;	
 	tcp_h->check = 0;
 	tcp_h->seq = htonl(seq_num);
-	if(server_c_d)
+	if(server_c_d) {
 		tcp_h->urg = 1;
+	} else {
+		tcp_h->urg = 0;
+		tcp_h->ack = d1_or_d2;
+	}
 
 	struct tlshdr *tls_h = (struct tlshdr *)((char *)tcp_h + sizeof(struct tcphdr));
 	tls_h->version = 77;

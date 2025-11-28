@@ -19,6 +19,10 @@
 #define HAS_TLS
 #define MAX_PAYLOAD 1440
 
+//#define SEND_TO_TWO_APPS
+
+#ifdef SEND_TO_TWO_APPS
+
 #define SERVER_C_IP_0 192
 #define SERVER_C_IP_1 168
 #define SERVER_C_IP_2 6
@@ -42,6 +46,49 @@
 #define SERVER_D_MAC_3 0x5d
 #define SERVER_D_MAC_4 0xd5
 #define SERVER_D_MAC_5 0x61
+
+#else
+
+#define SERVER_C_IP_0 192
+#define SERVER_C_IP_1 168
+#define SERVER_C_IP_2 6
+#define SERVER_C_IP_3 3
+
+#define SERVER_D1_IP_0 192
+#define SERVER_D1_IP_1 168
+#define SERVER_D1_IP_2 6
+#define SERVER_D1_IP_3 4
+
+#define SERVER_D2_IP_0 192
+#define SERVER_D2_IP_1 168
+#define SERVER_D2_IP_2 6
+#define SERVER_D2_IP_3 5
+
+#define SERVER_C_MAC_0 0x9c
+#define SERVER_C_MAC_1 0xdc
+#define SERVER_C_MAC_2 0x71
+#define SERVER_C_MAC_3 0x5d
+#define SERVER_C_MAC_4 0x30
+#define SERVER_C_MAC_5 0x51
+
+#define SERVER_D1_MAC_0 0x9c
+#define SERVER_D1_MAC_1 0xdc
+#define SERVER_D1_MAC_2 0x71
+#define SERVER_D1_MAC_3 0x5e
+#define SERVER_D1_MAC_4 0x2f
+#define SERVER_D1_MAC_5 0xe1
+
+#define SERVER_D2_MAC_0 0x9c
+#define SERVER_D2_MAC_1 0xdc
+#define SERVER_D2_MAC_2 0x71
+#define SERVER_D2_MAC_3 0x5d
+#define SERVER_D2_MAC_4 0xd5
+#define SERVER_D2_MAC_5 0x61
+
+#endif
+
+
+
 
 struct bpf_crypto_ctx *bpf_crypto_ctx_create(const struct bpf_crypto_params *params,
     __u32 params__sz, int *err) __ksym;
@@ -116,7 +163,7 @@ struct {
     return 0;
 }*/
 
-static __always_inline void change_mac(struct ethhdr *eth, __u8 server_c_d) {
+static __always_inline void change_mac(struct ethhdr *eth, __u8 server_c_d, __u8 server_d1_d2) {
 
     __builtin_memcpy(eth->h_source, eth->h_dest, ETH_ALEN);
 
@@ -128,17 +175,35 @@ static __always_inline void change_mac(struct ethhdr *eth, __u8 server_c_d) {
         eth->h_dest[4] = SERVER_C_MAC_4;
         eth->h_dest[5] = SERVER_C_MAC_5;
     } else {
+		#ifdef SEND_TO_TWO_APPS
         eth->h_dest[0] = SERVER_D_MAC_0;
         eth->h_dest[1] = SERVER_D_MAC_1;
         eth->h_dest[2] = SERVER_D_MAC_2;
         eth->h_dest[3] = SERVER_D_MAC_3;
         eth->h_dest[4] = SERVER_D_MAC_4;
         eth->h_dest[5] = SERVER_D_MAC_5;
+		#else
+		if(server_d1_d2) {
+			eth->h_dest[0] = SERVER_D1_MAC_0;
+			eth->h_dest[1] = SERVER_D1_MAC_1;
+			eth->h_dest[2] = SERVER_D1_MAC_2;
+			eth->h_dest[3] = SERVER_D1_MAC_3;
+			eth->h_dest[4] = SERVER_D1_MAC_4;
+			eth->h_dest[5] = SERVER_D1_MAC_5;
+		} else {
+			eth->h_dest[0] = SERVER_D2_MAC_0;
+			eth->h_dest[1] = SERVER_D2_MAC_1;
+			eth->h_dest[2] = SERVER_D2_MAC_2;
+			eth->h_dest[3] = SERVER_D2_MAC_3;
+			eth->h_dest[4] = SERVER_D2_MAC_4;
+			eth->h_dest[5] = SERVER_D2_MAC_5;
+		}
+		#endif
     }
 
 }
 
-static __always_inline void change_ip(struct iphdr *iph, __u8 server_c_d) {
+static __always_inline void change_ip(struct iphdr *iph, __u8 server_c_d, __u8 server_d1_d2) {
 
     iph->saddr = iph->daddr;
 
@@ -148,10 +213,24 @@ static __always_inline void change_ip(struct iphdr *iph, __u8 server_c_d) {
             (SERVER_C_IP_2 << 8) |
             SERVER_C_IP_3);
     } else {
+		#ifdef SEND_TO_TWO_APPS
         iph->daddr = bpf_htonl((SERVER_D_IP_0 << 24) | 
             (SERVER_D_IP_1 << 16) |
             (SERVER_D_IP_2 << 8) |
             SERVER_D_IP_3);
+		#else
+		if(server_d1_d2) {
+			iph->daddr = bpf_htonl((SERVER_D1_IP_0 << 24) | 
+				(SERVER_D1_IP_1 << 16) |
+				(SERVER_D1_IP_2 << 8) |
+				SERVER_D1_IP_3);
+		} else {
+			iph->daddr = bpf_htonl((SERVER_D2_IP_0 << 24) | 
+				(SERVER_D2_IP_1 << 16) |
+				(SERVER_D2_IP_2 << 8) |
+				SERVER_D2_IP_3);
+		}
+		#endif
     }
 }
 
@@ -261,10 +340,12 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 	}
 	
 	__u8 server_c_d = tcp_h->urg;
+	__u8 server_d1_d2 = tcp_h->ack;
 
-    change_mac(eth_h, server_c_d);
 
-    change_ip(ip_h, server_c_d);
+    change_mac(eth_h, server_c_d, server_d1_d2);
+
+    change_ip(ip_h, server_c_d, server_d1_d2);
 
 	__u32 value = 0;
     if(server_c_d) {
