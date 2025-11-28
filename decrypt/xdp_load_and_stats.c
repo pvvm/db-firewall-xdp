@@ -41,11 +41,11 @@ static const char *__doc__ = "XDP loader and stats program\n"
 // Packet size -68 (header length) is divisible by 16
 #define PKT_SIZE 1508
 
-#define SRC_MAC {0xf4,0x52,0x14,0x88,0x84,0xf0}
-#define DEST_MAC {0xf4,0x52,0x14,0x48,0x88,0x20}
+#define SRC_MAC {0x9c,0xdc,0x71,0x49,0xb8,0xc1}
+#define DEST_MAC {0x9c,0xdc,0x71,0x5d,0x41,0x01}
 
-#define SRC_IP "10.20.0.7"
-#define DEST_IP "10.20.0.8"
+#define SRC_IP "192.168.6.2"
+#define DEST_IP "192.168.6.1"
 
 static const char *default_filename = "xdp_prog_kern.o";
 

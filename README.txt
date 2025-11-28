@@ -32,5 +32,12 @@ sudo ./tc_load --dev interface_id
 
 
 
+Install MySQL server:
+sudo apt install mysql-server -y
+sudo systemctl start mysql
+sudo systemctl enable mysql
+sudo apt install libmysqlclient-dev -y
+
+
 Using Employees DB:
 https://github.com/datacharmer/test_db

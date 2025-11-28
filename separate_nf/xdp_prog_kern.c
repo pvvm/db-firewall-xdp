@@ -32,16 +32,16 @@
 #define SERVER_C_MAC_0 0x9c
 #define SERVER_C_MAC_1 0xdc
 #define SERVER_C_MAC_2 0x71
-#define SERVER_C_MAC_3 0x5d
-#define SERVER_C_MAC_4 0x16
-#define SERVER_C_MAC_5 0x01
+#define SERVER_C_MAC_3 0x5e
+#define SERVER_C_MAC_4 0x2f
+#define SERVER_C_MAC_5 0xe1
 
 #define SERVER_D_MAC_0 0x9c
 #define SERVER_D_MAC_1 0xdc
 #define SERVER_D_MAC_2 0x71
-#define SERVER_D_MAC_3 0x5b
-#define SERVER_D_MAC_4 0x22
-#define SERVER_D_MAC_5 0xd1
+#define SERVER_D_MAC_3 0x5d
+#define SERVER_D_MAC_4 0xd5
+#define SERVER_D_MAC_5 0x61
 
 struct bpf_crypto_ctx *bpf_crypto_ctx_create(const struct bpf_crypto_params *params,
     __u32 params__sz, int *err) __ksym;

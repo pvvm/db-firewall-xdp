@@ -36,8 +36,8 @@ static const char *__doc__ = "XDP loader and stats program\n"
 #include "../common/common_params.h"
 #include "../common/common_user_bpf_xdp.h"
 
-//#define LIMIT_PACKETS 1000000
-#define LIMIT_PACKETS 10000
+//#define LIMIT_PACKETS 5000
+#define LIMIT_PACKETS 1000
 
 // Packet size needs to be divisible by 16 (AES requirement)
 //#define PKT_SIZE 1504
@@ -51,26 +51,49 @@ static const char *__doc__ = "XDP loader and stats program\n"
 // 8: 1-7
 // 16: 1-15
 // 32: 1-31
-#define PROPORTION 2
+#define PROPORTION 32
+
+// 10000000: 0.075 Mbps
+// 5000000: 0.149
+// 2500000: 0.298
+// 1250000: 0.596
+// 1000000: 0.744
+// 750000: 0.986
+// 500000: 1.48
+// 400000: 1.845
+// 350000: 2.094
+// 300000: 2.452
+// 250000: 2.922
+// 225000: 3.265
+// 200000: 3.647
+// 175000: 4.125
+// 150000: 4.855
+// 100000: 7.117
+// 50000: 14.306
+// 0: 1007.87
+
+#define RATE 750000
+//#define RATE 350000
+//#define RATE 300000
 
 #define SEND_TO_APP_SERVERS true
 
-#define SRC_MAC {0xf4,0x52,0x14,0x48,0x88,0x20}
-#define SRC_IP "10.20.0.8"
+#define SRC_MAC {0x9c,0xdc,0x71,0x5d,0x41,0x01}
+#define SRC_IP "192.168.6.1"
 
-#define DEST_MAC_B1 {0xf4,0x52,0x14,0x88,0x84,0xf0}
-#define DEST_IP_B1 "10.20.0.7"
-#define DEST_MAC_B2 {0xf4,0x52,0x14,0x88,0x84,0xf0}
-#define DEST_IP_B2 "10.20.0.7"
+#define DEST_MAC_B1 {0x9c,0xdc,0x71,0x49,0xb8,0xc1}
+#define DEST_IP_B1 "192.168.6.2"
+#define DEST_MAC_B2 {0x9c,0xdc,0x71,0x5d,0x30,0x51}
+#define DEST_IP_B2 "192.168.6.3"
 
-#define DEST_MAC_C1 {0xf4,0x52,0x14,0x88,0x84,0xf0}
-#define DEST_IP_C1 "10.20.0.7"
-#define DEST_MAC_C2 {0xf4,0x52,0x14,0x88,0x84,0xf0}
-#define DEST_IP_C2 "10.20.0.7"
-#define DEST_MAC_D1 {0xf4,0x52,0x14,0x88,0x84,0xf0}
-#define DEST_IP_D1 "10.20.0.7"
-#define DEST_MAC_D2 {0xf4,0x52,0x14,0x88,0x84,0xf0}
-#define DEST_IP_D2 "10.20.0.7"
+#define DEST_MAC_C1 {0x9c,0xdc,0x71,0x49,0xb8,0xc1}
+#define DEST_IP_C1 "192.168.6.2"
+#define DEST_MAC_C2 {0x9c,0xdc,0x71,0x5d,0x30,0x51}
+#define DEST_IP_C2 "192.168.6.3"
+#define DEST_MAC_D1 {0x9c,0xdc,0x71,0x5e,0x2f,0xe1}
+#define DEST_IP_D1 "192.168.6.4"
+#define DEST_MAC_D2 {0x9c,0xdc,0x71,0x5d,0xd5,0x61}
+#define DEST_IP_D2 "192.168.6.5"
 
 #define SQL_QUERY "SELECT COUNT(*) AS total_employees FROM employees"
 
@@ -87,7 +110,10 @@ bool stop = false;
 
 int continue_sending = 0;
 
-int i = 0;
+int num_pkts_sent = 0;
+
+double total_rate = 0;
+int num_iter = 0;
 
 struct array_time {
 	uint64_t latency;
@@ -311,7 +337,7 @@ void* recv_pkt(void* arg) {
 	int tcp_offset = sizeof(struct iphdr) + sizeof(struct ethhdr);
 	struct timespec recv_time;
 
-	while(i < LIMIT_PACKETS) {
+	while(num_pkts_sent < LIMIT_PACKETS) {
 		int n = recvfrom(recv_arg->socket_fd, buffer, sizeof(buffer), 0, NULL, NULL);
         if (n < 0) {
             continue;
@@ -339,15 +365,25 @@ void* show_stats(void* arg) {
 
 	uint32_t interval_c_counter = 0;
 	uint32_t interval_d_counter = 0;
-	while(i < LIMIT_PACKETS) {
+	double rate_c = 0;
+	double rate_d = 0;
+	
+	while(num_pkts_sent < LIMIT_PACKETS) {
 		interval_c_counter = send_c_counter - last_c_counter;
 		interval_d_counter = send_d_counter - last_d_counter;
 
-		printf("C rate: %lf Gbps\n", (double) interval_c_counter * PKT_SIZE * 8 / 1e9);
-		printf("D rate: %lf Gbps\n\n", (double) interval_d_counter * PKT_SIZE * 8 / 1e9);
+		rate_c = (double) interval_c_counter * PKT_SIZE * 8 / 1e9;
+		rate_d = (double) interval_d_counter * PKT_SIZE * 8 / 1e9;
+		total_rate += rate_c + rate_d;
+
+		printf("Num pkts sent: %u\n", send_c_counter + send_d_counter);
+		printf("C rate: %lf Gbps\n", rate_c);
+		printf("D rate: %lf Gbps\n\n", rate_d);
 
 		last_c_counter = send_c_counter;
 		last_d_counter = send_d_counter;
+
+		num_iter += 1;
 		sleep(1);
 	}
 	return NULL;
@@ -521,7 +557,7 @@ int main(int argc, char **argv)
 
     /*while(continue_sending == 0) {
         (void)!scanf("%d", &continue_sending);*/
-	for(i = 0; i < LIMIT_PACKETS; i++) {
+	for(num_pkts_sent = 0; num_pkts_sent < LIMIT_PACKETS; num_pkts_sent++) {
 		if(rand() % PROPORTION == 0) {
 			server_c_d = 1;
 			send_c_counter++;
@@ -538,7 +574,7 @@ int main(int argc, char **argv)
 			array_time_d[seq_num].latency = send_time.tv_sec * 1000000000LL + send_time.tv_nsec;
 		}
 
-		for(int j = 0; j < 1000000; j++) {
+		for(int j = 0; j < RATE; j++) {
 			rand();
 		}
 		seq_num++;
@@ -564,13 +600,15 @@ int main(int argc, char **argv)
         }
     }
 
-	printf("Average latency for %lu packets received from C: %.02f ns\n\n", num_recvd_pkts_c, avg_latency_c / num_recvd_pkts_c);
+	printf("Average latency for %lu packets received from C: %.02f ms\n\n", num_recvd_pkts_c, avg_latency_c / num_recvd_pkts_c / 1000000);
 
-    printf("Average latency for %lu packets received from D: %.02f ns\n\n", num_recvd_pkts_d, avg_latency_d / num_recvd_pkts_d);
+    printf("Average latency for %lu packets received from D: %.02f ms\n\n", num_recvd_pkts_d, avg_latency_d / num_recvd_pkts_d / 1000000);
 
 	printf("Rate of packets received in C: %f\nRate of packets received in D: %f\n",
         (double) num_recvd_pkts_c / send_c_counter,
         (double) num_recvd_pkts_d / send_d_counter);
+
+	printf("Average TX rate (C + D): %lf\n", total_rate / (num_iter - 1) * 1000);
 
 	close(socket_fd);
 cleanup:

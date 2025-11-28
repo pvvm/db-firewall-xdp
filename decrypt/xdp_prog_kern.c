@@ -78,10 +78,10 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, 1);
     __type(key, __u32);
-    __type(value, char[MAX_PAYLOAD]);
-} payload_map SEC(".maps");
+    __type(value, __u32);
+    __uint(max_entries, 1);
+} access_array SEC(".maps");
 
 /*static long callback_fn(struct bpf_map *map, const void *key, void *value, void *ctx)
 {
@@ -193,6 +193,19 @@ int decrypt_pkt(struct xdp_md *xdp_ctx)
 		bpf_printk("Found the signature and filtering!");
         return XDP_ABORTED;
 	}
+
+	__u8 server_c_d = tcp_h->urg;
+
+	__u32 value = 0;
+    if(server_c_d) {
+        for(int i = 0; i < 10; i++) {
+            bpf_map_update_elem(&access_array, &key, &value, BPF_ANY);
+        }
+    } else {
+        for(int i = 0; i < 10; i++) {
+            bpf_map_update_elem(&access_array, &key, &value, BPF_ANY);
+        }
+    }
 	
 	//bpf_printk("%d", val1_test);
 
